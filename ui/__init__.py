@@ -1,0 +1,1 @@
+"""UI слой Sentinel OS."""

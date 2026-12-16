@@ -1,0 +1,49 @@
+name: Проверки
+
+# Гоняем автопроверки на каждый push и на pull request.
+# Смысл не в том, чтобы «было модно»: проверки ловят вещи, которые
+# ломаются тихо — рассинхрон версии между четырьмя файлами, потерянный
+# ключ темы, случайно вшитый в сборку дополнительный плагин.
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  check:
+    name: Проверки проекта
+    runs-on: windows-latest
+
+    steps:
+      - name: Забрать код
+        uses: actions/checkout@v4
+
+      - name: Поставить Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Проверить синтаксис и структуру
+        # Отдельный шаг без PySide6: tests/check.py должен работать
+        # на «голом» Python, чтобы CI не падал из-за тяжёлой установки.
+        env:
+          PYTHONIOENCODING: utf-8
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python tests/check.py
+
+      - name: Убедиться, что кэш не создался
+        # Проверка на всякий случай: если какой-то шаг напишет .pyc,
+        # это заметят сразу, а не при выпуске версии.
+        shell: pwsh
+        run: |
+          $cache = Get-ChildItem -Recurse -Directory -Filter __pycache__ |
+            Where-Object { $_.FullName -notmatch '\\(build|dist)\\' }
+          if ($cache) {
+            Write-Host "Найден __pycache__:"
+            $cache | ForEach-Object { Write-Host "  $($_.FullName)" }
+            exit 1
+          }
+          Write-Host "Кэш отсутствует — порядок."
