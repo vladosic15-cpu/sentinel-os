@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 from core.config import CONFIG
 from core.event_bus import bus
 from core.paths import DOWNLOADS
-from core.sorter import CATEGORIES, sorter
+from core.sorter import CATEGORIES, CATEGORY_NAMES, sorter
 from ui.widgets.icons import icon
 from ui.widgets.toggle import SpringToggle
 from ui.widgets.typography import TextLabel, tone_color
@@ -72,8 +72,8 @@ class SorterPage(QWidget):
         outer.addWidget(self.lbl_title)
 
         self.lbl_sub = TextLabel(
-            "Новые файлы сначала попадают в буфер «Недавнее», потом "
-            "раскладываются по категориям.",
+            "Новые файлы сначала попадают в буфер «Недавнее» здесь же, "
+            "в «Загрузках», потом раскладываются по категориям.",
             "subtitle", "muted", self, object_name="PageSubtitle",
         )
         outer.addWidget(self.lbl_sub)
@@ -112,7 +112,16 @@ class SorterPage(QWidget):
         self.row_total = self._row(card, "Отсортировано за всё время",
                                    "Счётчик растёт при каждом проходе")
         self.row_recent = self._row(card, "Файлов в буфере «Недавнее»",
-                                    "Файлы ждут, пока «уляжется» размер")
+                                    "Буфер лежит в «Загрузках» и виден "
+                                    "в Проводнике")
+        # Полный набор папок создаётся при каждом проходе, поэтому
+        # «9 из 9» — норма, а «4 из 9» значит, что прохода ещё не было:
+        # раньше папка появлялась только вместе с первым файлом своей
+        # категории, и набор так и оставался неполным.
+        self.row_dirs = self._row(
+            card, "Папок категорий в «Загрузках»",
+            f"Создаётся автоматически: {len(CATEGORY_NAMES)} шт.",
+        )
         self.row_cats = self._row(card, "Категорий в правилах",
                                   ", ".join(list(CATEGORIES.keys())[:4]) + "…",
                                   last=True)
@@ -267,6 +276,12 @@ class SorterPage(QWidget):
             self.row_recent.setText(str(sorter.get_recent_count()))
         except Exception:
             self.row_recent.setText("—")
+        try:
+            self.row_dirs.setText(
+                f"{sorter.count_category_dirs()} из {len(CATEGORY_NAMES)}"
+            )
+        except Exception:
+            self.row_dirs.setText("—")
 
     def _on_file_sorted(self, _data: dict):
         self._tick()

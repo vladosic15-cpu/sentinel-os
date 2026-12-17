@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import traceback
 from pathlib import Path
 
@@ -256,6 +257,57 @@ def check_themes(app, win, rep: Report):
             traceback.print_exc()
 
 
+def check_hotkey_thread(app, win, rep: Report):
+    """Нажатие хоткея приходит из чужого потока и не должно ронять окно.
+
+    Клавиши и кнопки мыши опрашивает отдельный поток (core/hotkeys.py).
+    Раньше он звал обработчик затемнения напрямую, а тот строит оверлей
+    на каждый монитор и показывает тост: работа с виджетами из чужого
+    потока роняет Qt — программа падала на первом же нажатии назначенной
+    комбинации (в том числе «MOUSE5+MOUSE4», две боковые кнопки мыши).
+    Теперь нажатие передаётся сигналом; проверяем именно этот путь.
+    """
+    from core.config import CONFIG
+
+    rep.step("хоткей затемнения: нажатие из чужого потока")
+    was_enabled = CONFIG.shade_enabled
+    was_module = CONFIG.shade_module_on
+    try:
+        # Заведомо выключенное затемнение: состояние переключится
+        # только если сигнал действительно дошёл до обработчика.
+        CONFIG.shade_module_on = True
+        CONFIG.shade_enabled = False
+
+        delivered = threading.Event()
+
+        def worker():
+            win.shade_hotkey.emit()
+            delivered.set()
+
+        threading.Thread(target=worker, daemon=True).start()
+        delivered.wait(2.0)
+        _pump(app, 300)
+
+        if CONFIG.shade_enabled:
+            rep.ok("нажатие обработано в потоке интерфейса")
+        else:
+            rep.fail("нажатие из чужого потока не дошло до обработчика")
+    except Exception as e:
+        rep.fail(f"хоткей затемнения: {e.__class__.__name__}: {e}")
+    finally:
+        # Прогон не должен оставлять после себя включённое затемнение:
+        # конфиг пользователя тот же, что у живой программы.
+        CONFIG.shade_module_on = was_module
+        CONFIG.shade_enabled = was_enabled
+        CONFIG.save()
+        try:
+            from core.event_bus import bus
+            bus.emit("shade_module_toggled", enabled=was_module)
+            _pump(app, 150)
+        except Exception:
+            pass
+
+
 def check_sidebar(app, win, rep: Report):
     rep.step("рейка: сворачивание и разворачивание")
     try:
@@ -305,6 +357,7 @@ def main() -> int:
     check_pages(app, win, rep)
     check_themes(app, win, rep)
     check_overlays(app, win, rep)
+    check_hotkey_thread(app, win, rep)
     check_sidebar(app, win, rep)
 
     # Закрытие идёт отдельным путём: у окна closeEvent уводит его в трей,

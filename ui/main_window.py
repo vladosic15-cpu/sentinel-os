@@ -787,6 +787,10 @@ class MainWindow(QMainWindow):
     threats_found = Signal(list)
     terminal_msg  = Signal(str, str)
     scan_finished = Signal(int)
+    # Нажатие кнопки-хоткея затемнения приходит из потока опроса
+    # (core/hotkeys.py). Сигнал переводит его в поток интерфейса:
+    # обработчик строит оверлеи и показывает тост, а это виджеты.
+    shade_hotkey  = Signal()
 
     def __init__(self):
         super().__init__()
@@ -991,8 +995,14 @@ class MainWindow(QMainWindow):
         sensors.start_poller(2.0)
 
         # ── Горячие клавиши ──────────────────────────────────────────────
+        # Обработчик подключается сигналом, а не вызывается из потока
+        # опроса напрямую: опрос идёт в своём потоке, а затемнение
+        # создаёт оверлеи и показывает тост. Прямой вызов ронял
+        # программу на первом же нажатии (например, при бинде
+        # «MOUSE5+MOUSE4» — обе боковые кнопки мыши).
+        self.shade_hotkey.connect(self._on_hotkey_toggle_shade)
         hotkeys.set_combo(CONFIG.hotkey_combo)
-        hotkeys.set_callback(self._on_hotkey_toggle_shade)
+        hotkeys.set_callback(self.shade_hotkey.emit)
         hotkeys.start()
 
         # ── Таймеры ──────────────────────────────────────────────────────
@@ -1989,6 +1999,12 @@ class MainWindow(QMainWindow):
 
     # ── Хоткей / трей ────────────────────────────────────────────────────
     def _on_hotkey_toggle_shade(self):
+        """Затемнение по горячей клавише.
+
+        Вызывается сигналом ``shade_hotkey``, то есть всегда в потоке
+        интерфейса: страница затемнения строит оверлеи на каждый монитор
+        и показывает тост.
+        """
         bus.emit("shade_toggle_requested")
 
     def _on_sorter_toggled_bus(self, data: dict):

@@ -31,7 +31,7 @@
 ; ============================================================================
 
 #define MyAppName "Sentinel OS"
-#define MyAppVersion "1.0"
+#define MyAppVersion "1.1"
 #define MyAppPublisher "Sentinel OS"
 #define MyAppExeName "SentinelOS.exe"
 #define MyAppId "{{8F3C1A24-7B5E-4D91-9C2A-6E4F0B7D3A58}"

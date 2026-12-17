@@ -70,13 +70,24 @@ OPTIONAL_PLUGINS_DIR = ROOT / "optional_plugins"
 USER_PLUGINS_DIR     = APP_DATA / "plugins"
 USER_PLUGINS_DIR.mkdir(parents=True, exist_ok=True)
 
+# Стандартная папка загрузок пользователя
+DOWNLOADS = Path.home() / "Downloads"
+
 # Папки карантина и недавних файлов (для sorter.py и security.py)
 
 QUARANTINE_DIR    = APP_DATA / "quarantine"
 QUARANTINE_FOLDER = QUARANTINE_DIR
 QUARANTINE_DIR.mkdir(parents=True, exist_ok=True)
 
-RECENT_DIR    = APP_DATA / "recent"
+# Буфер «Недавнее» лежит ВНУТРИ «Загрузок», а не в %APPDATA%.
+#
+# Раньше скачанный файл уходил из «Загрузок» в папку данных, которой
+# пользователь не видит: со стороны это выглядело как «файл пропал»,
+# и найти буфер можно было только словами из инструкции. В «Загрузках»
+# он на виду в Проводнике — там же, где всё скачанное.
+#
+# Имя папки русское наравне с категориями: она стоит рядом с ними.
+RECENT_DIR    = DOWNLOADS / "Недавнее"
 RECENT_FOLDER = RECENT_DIR
 RECENT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -119,6 +130,3 @@ def optional_plugins_dir() -> "Path | None":
         except OSError:
             continue
     return None
-
-# Стандартная папка загрузок пользователя
-DOWNLOADS = Path.home() / "Downloads"

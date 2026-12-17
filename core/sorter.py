@@ -14,6 +14,7 @@ from core.config import CONFIG
 from core.event_bus import bus
 from core.logger import log
 from core.paths import (
+    APP_DATA,
     DOWNLOADS,
     RECENT_FOLDER,
     QUARANTINE_FOLDER,
@@ -36,14 +37,27 @@ CATEGORIES = {
 TEMP_EXTENSIONS = {".crdownload", ".part", ".tmp", ".download", ".opdownload"}
 IGNORED_FILES   = {"desktop.ini", "thumbs.db", ".ds_store", ".sentinel_meta.json"}
 
+# Категория для файлов, которым не нашлось правила. Отдельная константа,
+# потому что имя нужно в четырёх местах: при раскладке файла, при разборе
+# внутри папок, в списке папок, которые создаются всегда, и в защите
+# от удаления пустых папок.
+EXTRA_CATEGORY = "Разное"
+
+# Порядок папок в «Загрузках»: сначала правила CATEGORIES, потом «Разное».
+# Кортеж, а не выражение на месте: список папок читают и сортировщик,
+# и страница «Сортировщик» — оба должны видеть один и тот же набор.
+CATEGORY_NAMES = tuple(CATEGORIES.keys()) + (EXTRA_CATEGORY,)
+
 
 class Sorter:
     def __init__(self, root: Path = DOWNLOADS):
         self.root = root
-        # RECENT_FOLDER — абсолютный путь (%APPDATA%\SentinelOS\recent),
-        # поэтому не склеиваем его с корнем загрузок: Path.__truediv__
-        # отбросил бы левый операнд и папка оказалась бы вне Downloads.
-        self.recent_dir = Path(RECENT_FOLDER)
+        # Буфер заводится ВНУТРИ наблюдаемой папки (по умолчанию —
+        # «Загрузки\Недавнее»): пользователь видит его в Проводнике.
+        # RECENT_FOLDER — абсолютный путь, поэтому берём только имя
+        # и склеиваем с корнем: иначе Path.__truediv__ отбросил бы
+        # левый операнд и папка оказалась бы вне «Загрузок».
+        self.recent_dir = self.root / Path(RECENT_FOLDER).name
         self.recent_dir.mkdir(parents=True, exist_ok=True)
         self._fs_lock = threading.Lock()
         self._cycle_lock = threading.Lock()
@@ -51,6 +65,9 @@ class Sorter:
         self._thread: Optional[threading.Thread] = None
         self._timestamps: dict = {}
         self.total_sorted = CONFIG.sorter_total_sorted
+        # Разовый переезд буфера из старого места — после того, как
+        # готовы пути и счётчики: перенос трогает файлы на диске.
+        self._migrate_legacy_recent()
 
     def start(self):
         if self._thread and self._thread.is_alive():
@@ -90,6 +107,77 @@ class Sorter:
         except Exception:
             return 0
 
+    def count_category_dirs(self) -> int:
+        """Сколько папок-категорий сейчас лежит в наблюдаемой папке."""
+        try:
+            return sum(1 for name in CATEGORY_NAMES
+                       if (self.root / name).is_dir())
+        except Exception:
+            return 0
+
+    def ensure_category_dirs(self) -> int:
+        """Создаёт все папки-категории в наблюдаемой папке.
+
+        Раньше папка появлялась только вместе с первым файлом своей
+        категории, поэтому после целого прохода в «Загрузках» стояло
+        три-четыре папки из девяти — и со стороны это выглядело так,
+        будто сортировщик ничего не разобрал. Теперь раскладка видна
+        целиком, а файл попадает в уже готовую папку.
+
+        Возвращает число созданных папок.
+        """
+        created = 0
+        for name in CATEGORY_NAMES:
+            folder = self.root / name
+            if folder.is_dir():
+                continue
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                created += 1
+            except Exception as e:
+                log.warn(f"[СОРТ] Папка «{name}» не создана: {e}")
+        if created:
+            log.info(f"[СОРТ] Папок категорий создано: {created}")
+        return created
+
+    def _migrate_legacy_recent(self) -> int:
+        r"""Разово переносит буфер из старого места в «Загрузки».
+
+        До этого этапа «Недавнее» лежало в %APPDATA%\SentinelOS\recent.
+        Без переноса файлы, которые уже ждали в буфере, остались бы
+        там навсегда: сортировщик смотрит только в новую папку.
+        """
+        legacy = APP_DATA / "recent"
+        if not legacy.is_dir() or legacy == self.recent_dir:
+            return 0
+
+        moved = 0
+        try:
+            for item in list(legacy.iterdir()):
+                if not item.is_file():
+                    continue
+                dest = self._unique_path(self.recent_dir, item.name)
+                try:
+                    shutil.move(str(item), str(dest))
+                    moved += 1
+                except Exception:
+                    continue
+            # Пустую старую папку убираем: в данных программы она
+            # больше не нужна и только путает при разборе.
+            try:
+                if not any(legacy.iterdir()):
+                    legacy.rmdir()
+            except Exception:
+                pass
+        except Exception as e:
+            log.warn(f"[СОРТ] Перенос буфера не удался: {e}")
+            return moved
+
+        if moved:
+            log.info(f"[СОРТ] Буфер «Недавнее» переехал в «Загрузки»: "
+                     f"{moved} шт.")
+        return moved
+
     def _loop(self):
         while not self._stop.is_set():
             try:
@@ -108,6 +196,9 @@ class Sorter:
         try:
             if not self.root.exists():
                 return 0
+            # Полный набор папок-категорий — до раскладки файлов:
+            # результат прохода должно быть видно и в Проводнике.
+            self.ensure_category_dirs()
             new_cnt  = self._incoming_to_recent()
             mature   = self._mature_to_categories()
             total    = new_cnt + mature
@@ -187,7 +278,7 @@ class Sorter:
         ext = item.suffix.lower()
         sub = ext.lstrip(".") if ext else "без_расширения"
 
-        category = "Разное"
+        category = EXTRA_CATEGORY
         for cat_name, extensions in CATEGORIES.items():
             if ext in extensions:
                 category = cat_name
@@ -218,7 +309,7 @@ class Sorter:
             return 0
         try:
             moved = 0
-            for category in list(CATEGORIES.keys()) + ["Разное"]:
+            for category in CATEGORY_NAMES:
                 cat_dir = self.root / category
                 if not cat_dir.exists():
                     continue
@@ -252,13 +343,19 @@ class Sorter:
     def _find_duplicates(self, quarantine=False) -> tuple:
         log.sys("[ДУБЛИ] Сканирую Downloads по MD5...")
         q_dir = Path(QUARANTINE_FOLDER).resolve()
+        # Буфер «Недавнее» лежит внутри «Загрузок», поэтому его надо
+        # пропускать явно: без этого файл, который ждёт в буфере, считался
+        # бы дубликатом своей же копии из категории и был бы удалён —
+        # буфер опустел бы, а «дубликат» оказался бы тем самым файлом.
+        r_dir = self.recent_dir.resolve()
         size_groups: dict = {}
 
         for f in self.root.rglob("*"):
             try:
                 if not f.is_file():
                     continue
-                if q_dir in f.resolve().parents:
+                resolved = f.resolve()
+                if q_dir in resolved.parents or r_dir in resolved.parents:
                     continue
                 if f.suffix.lower() in TEMP_EXTENSIONS:
                     continue
@@ -326,7 +423,7 @@ class Sorter:
         return deleted, freed
 
     def _remove_empty_dirs(self) -> int:
-        protected = set(CATEGORIES.keys()) | {
+        protected = set(CATEGORY_NAMES) | {
             "Разное",
             Path(RECENT_FOLDER).name,
             Path(QUARANTINE_FOLDER).name,
